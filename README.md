@@ -50,7 +50,7 @@ saver settings say. It only stops while the screen is off or another app is in f
 The main screen is laid out top to bottom:
 
 - **BlackBox manager** (the big card at the top): the engine's own manager. Install apps from your
-  phone or a file, create home-screen shortcuts, clear app data, set a fake location, Google
+  phone (the ones that came with it too, such as YouTube, from build 50) or a file, create home-screen shortcuts, clear app data, set a fake location, Google
   services and settings. Its screens use the same colours as the main screen.
 - **Your apps**: everything installed in the container. Tap a row (or **Launch**) to start an app;
   the three dots stop it or remove it (removing asks first, because it deletes the app's data).
@@ -571,6 +571,34 @@ The check was run only on a computer against stand-ins of the parts of Android i
 the first time it is compiled against Android; it has not been tried on a phone. Which phone shows which
 symptom, and what the check says there, is still not known.
 
+**Apps that came with the phone in the "+" list (build 50).** The list behind the "+" button of the manager
+(the "Installed App" screen, with the search box) never showed YouTube, Chrome, Gmail, Maps, Photos or Drive,
+and the search could not find them either. The cause is one line of the engine's `AppsRepository.previewInstallList()`
+that skips every app with Android's `FLAG_SYSTEM` flag, that is, every app that came with the phone. That flag
+stays set after the app is updated from Play Store, so on most phones these apps count as system apps for ever.
+Nothing in this project's own changes hid them.
+
+What changed: the decision is now in `PhoneAppRules` (an overlay file) and the engine's list code asks it
+(`APP_PATCHES` in `scripts/apply_overlay.py`, two anchored edits of `AppsRepository.kt`, checked like the engine
+patches):
+
+- An app the person installed is offered, as before.
+- An app that came with the phone is offered if it has an icon in the launcher (one `queryIntentActivities` question
+  for `MAIN` / `LAUNCHER`, for all apps at once), so apps that only run in the background stay out of the list.
+- Left out on purpose: the parts that the **Google services** switch installs and manages (Google Play services,
+  Google Services Framework, Play Store, Play Games and the other names in `GmsCore`), and the phone's own core
+  parts (`android`, Settings, System UI, the phone app, the package installer, the permission controller,
+  `com.android.providers.*`, `com.android.server.*`). A copy of those inside the container could take over the
+  phone's own screens for the apps in it.
+- Order: the apps the person installed first, then the ones that came with the phone; each group by name (the
+  engine's list had no order).
+
+An app that is offered is installed the way every app of the phone is: the container runs the app from where it
+sits on the phone, including the extra parts (splits) of an app that Play Store installed in pieces. This was not
+checked for each app; some apps that came with the phone may not start inside the container (those that need the
+phone's own permissions or processes). Only the list changed; nothing about how an app runs. `SignInDiagnostics.BUILD`
+is 50.
+
 **The Play Store record (builds after 35).** Google's own client code, which is inside every app that uses
 Play services, checks that the Play Store on the phone is the genuine one: it compares its signing
 certificate with Google's (log: `requires Google Play Store, but its signature is invalid`). The engine
@@ -644,6 +672,7 @@ crash. This build switches it off (`apply_overlay.py` blanks the chat id it need
 | `overlay/app/src/main/java/.../runner/RunnerActivity.java` | Main screen: BlackBox manager card, app list, grouped settings |
 | `overlay/app/src/main/java/.../runner/Glass*.java` | The glass look: live backdrop, frosted panel, switch, colours |
 | `overlay/app/src/main/java/.../view/base/BaseActivity.kt` | Puts the live backdrop behind every manager screen |
+| `overlay/app/src/main/java/.../data/PhoneAppRules.java` | Which apps of the phone the "+" list offers: installed ones, and the ones that came with the phone if they have a launcher icon (not the Google services parts or the phone's core parts); used by the patched `AppsRepository.kt` (build 50) |
 | `overlay/app/src/main/res/` | Colours, theme and layouts that restyle the BlackBox manager screens |
 | `overlay/Bcore/src/main/java/.../fake/service/ICredentialManagerProxy.java` | Answers Android's Credential Manager (Sign in with Google picker, passkeys) with "no saved logins" inside the container; without it Android refuses with a SecurityException and Instagram closes ~10 s after it starts |
 | `overlay/Bcore/src/main/java/.../fake/frameworks/GoogleSignIn.java` | Starts "add a Google account" for one space, opens Google's sign-in screen in the container, follows the steps in the log, tries the direct way and builds the report |
@@ -675,5 +704,5 @@ crash. This build switches it off (`apply_overlay.py` blanks the chat id it need
 | `overlay/app/src/main/java/.../runner/KeepAliveService.java` | Foreground service with a partial wake lock |
 | `overlay/Bcore/.../StayActive.java` | Engine-side hook behind "Stay active in background" and the Java side of the mute |
 | `overlay/Bcore/src/main/cpp/BgMute/BgMute.cpp` | Native AudioTrack hook that mutes game audio in the background |
-| `scripts/apply_overlay.py` | Copies the overlay into the engine and patches its manifest and sources, among them the engine's `IActivityManagerProxy` (device-aware permission check, Android 15), `IUserManagerProxy` (app restrictions for a user, Android 15; answers to questions Android refuses), `NativeCore` (calling user id for the retry as system; calling virtual app per call; attribution check), `ContentProviderStub` and `IConnectivityManagerProxy` (build 44), `BAccountManagerService` (all accounts; caller uid, also for the build 49 test request; token lines; removal of an invalidated token), `IAccountManagerProxy` (the "every account" call, build 46), `IDevicePolicyManagerProxy` and `ActivityManagerCommonProxy` (build 45), `ActivityStack` (host-start markers), `BActivityThread` and `HCallbackProxy` (app code kept in a second Android user) |
+| `scripts/apply_overlay.py` | Copies the overlay into the engine and patches its manifest and sources, among them the manager's `AppsRepository.kt` (the list of phone apps, build 50: `APP_PATCHES`) and the engine's `IActivityManagerProxy` (device-aware permission check, Android 15), `IUserManagerProxy` (app restrictions for a user, Android 15; answers to questions Android refuses), `NativeCore` (calling user id for the retry as system; calling virtual app per call; attribution check), `ContentProviderStub` and `IConnectivityManagerProxy` (build 44), `BAccountManagerService` (all accounts; caller uid, also for the build 49 test request; token lines; removal of an invalidated token), `IAccountManagerProxy` (the "every account" call, build 46), `IDevicePolicyManagerProxy` and `ActivityManagerCommonProxy` (build 45), `ActivityStack` (host-start markers), `BActivityThread` and `HCallbackProxy` (app code kept in a second Android user) |
 | `.github/workflows/build-apk.yml` | Builds the APK on GitHub Actions |

@@ -1358,6 +1358,68 @@ LOCAL_LDLIBS := -llog
 include $(BUILD_SHARED_LIBRARY)
 """
 
+# ---------------------------------------------------------------------------------------------
+# App patches (the manager app, not the engine core)
+#
+# Fix: the list of the "+" button ("Installed App") left out every app that came with the phone, so YouTube,
+# Chrome, Gmail, Maps, Photos... could not be found. The decision now lives in PhoneAppRules (an overlay
+# file); the list code only asks it. Apps the person installed are offered as before, then the preinstalled
+# ones that have a launcher icon, each group sorted by name.
+# ---------------------------------------------------------------------------------------------
+
+APP_ROOT = Path("app/src/main/java/top/niunaijun/blackboxa")
+APP_PATCH_MARKER = "PhoneAppRules"
+
+# (file under APP_ROOT, old text, new text, expected number of occurrences of old text)
+APP_PATCHES = [
+    (
+        "data/AppsRepository.kt",
+        """                val installedList = mutableListOf<AppInfo>()
+
+                for (installedApplication in installedApplications) {
+                    try {
+                        val file = File(installedApplication.sourceDir)
+
+                        if ((installedApplication.flags and ApplicationInfo.FLAG_SYSTEM) != 0)
+                                continue
+""",
+        """                val installedList = mutableListOf<AppInfo>()
+                // BG App Runner: apps that came with the phone and have a launcher icon are offered too.
+                val launcherPackages = PhoneAppRules.launcherPackages(BlackBoxCore.getPackageManager())
+                val preinstalled = HashSet<String>()
+
+                for (installedApplication in installedApplications) {
+                    try {
+                        val file = File(installedApplication.sourceDir)
+
+                        if (!PhoneAppRules.wanted(
+                                        installedApplication.flags,
+                                        installedApplication.packageName,
+                                        launcherPackages))
+                                continue
+                        if (PhoneAppRules.isPreinstalled(installedApplication.flags))
+                                preinstalled.add(installedApplication.packageName)
+""",
+        1,
+    ),
+    (
+        "data/AppsRepository.kt",
+        """                this.mInstalledList.clear()
+                this.mInstalledList.addAll(installedList)
+""",
+        """                this.mInstalledList.clear()
+                // Apps the person installed first, then the ones that came with the phone; each by name.
+                this.mInstalledList.addAll(
+                        installedList.sortedWith(
+                                compareBy<AppInfo>(
+                                        { preinstalled.contains(it.packageName) },
+                                        { it.name.lowercase() })))
+""",
+        1,
+    ),
+]
+
+
 
 def patch_native_module(engine: Path) -> None:
     mk = engine / "Bcore/src/main/cpp/Android.mk"
@@ -1468,6 +1530,31 @@ def patch_engine(engine: Path) -> None:
     print(f"patched {len(texts)} engine files for secondary-user support")
 
 
+def patch_app(engine: Path) -> None:
+    root = engine / APP_ROOT
+    marker_file = root / "data/AppsRepository.kt"
+    if not marker_file.is_file():
+        fail(f"{marker_file} not found; the engine layout changed")
+    if APP_PATCH_MARKER in marker_file.read_text(encoding="utf-8"):
+        print("app list patch already applied, skipping")
+        return
+    texts = {}
+    for rel, old, new, count in APP_PATCHES:
+        file = root / rel
+        if not file.is_file():
+            fail(f"{file} not found; the engine layout changed")
+        text = texts.setdefault(rel, file.read_text(encoding="utf-8"))
+        found = text.count(old)
+        if found != count:
+            fail(f"{rel}: expected {count} match(es) of the app patch anchor, found {found}; "
+                 "the engine changed, so pin an older engine_ref or update scripts/apply_overlay.py")
+    for rel, old, new, count in APP_PATCHES:
+        texts[rel] = texts[rel].replace(old, new)
+    for rel, text in texts.items():
+        (root / rel).write_text(text, encoding="utf-8")
+    print(f"patched {len(texts)} app file(s) for the list of phone apps")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         fail("usage: apply_overlay.py <engine-checkout>")
@@ -1486,6 +1573,7 @@ def main() -> None:
     if overlay_core.is_dir():
         shutil.copytree(overlay_core, engine / "Bcore", dirs_exist_ok=True)
     patch_engine(engine)
+    patch_app(engine)
     patch_keep_alive(engine)
     patch_native_module(engine)
     patch_signing(engine, repo)
